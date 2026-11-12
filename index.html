@@ -188,7 +188,22 @@ function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
 let cfg={count:20,src:'all',diff:'all',mode:'tutor',order:'bp',status:'all',topics:new Set(Object.keys(TOPIC))};
 try{const c=JSON.parse(localStorage.getItem(KEY+'_cfg')||'null');if(c){Object.assign(cfg,c);cfg.topics=new Set(c.topics);if(!['all','img','txt','upd'].includes(cfg.src))cfg.src='all'}}catch(e){}
 function saveCfg(){try{localStorage.setItem(KEY+'_cfg',JSON.stringify({...cfg,topics:[...cfg.topics]}))}catch(e){}}
-let sess=null,timerId=null;
+let sess=null,timerId=null,lastSave=0;
+/* resume: persist the in-progress session so closing the app mid-test returns to the same point */
+const SKEY=KEY+'_sess';const QBYID={};Q.forEach(x=>QBYID[x.id]=x);
+function saveSess(){try{
+  if(!sess||sess.done){localStorage.removeItem(SKEY);return}
+  lastSave=Date.now();
+  localStorage.setItem(SKEY,JSON.stringify({ids:sess.list.map(x=>x.id),idx:sess.idx,ans:sess.ans,mode:sess.mode,left:sess.mode==='exam'?Math.max(0,(sess.end-Date.now())/1000):0,ts:Date.now()}));
+}catch(e){}}
+function loadSess(){try{
+  const o=JSON.parse(localStorage.getItem(SKEY)||'null');if(!o||!Array.isArray(o.ids))return null;
+  const list=o.ids.map(id=>QBYID[id]).filter(Boolean);if(!list.length){localStorage.removeItem(SKEY);return null}
+  const ans={};Object.keys(o.ans||{}).forEach(k=>{if(QBYID[k])ans[k]=o.ans[k]});
+  return{list,idx:Math.min(Math.max(0,o.idx|0),list.length-1),ans,mode:o.mode==='exam'?'exam':'tutor',end:o.mode==='exam'?Date.now()+(+o.left||0)*1000:0,done:false};
+}catch(e){return null}}
+function clearSess(){try{localStorage.removeItem(SKEY)}catch(e){}}
+function resume(s){sess=s;clearInterval(timerId);if(sess.mode==='exam')timerId=setInterval(tick,1000);renderQ();window.scrollTo(0,0)}
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt=s=>{s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return(h?h+':':'')+String(m).padStart(h?2:1,'0')+':'+String(x).padStart(2,'0')};
@@ -250,7 +265,10 @@ function home(){
   h+=`<p class="note">Domain weights from the NBE CCEeXAM content outline. ${Q.length} questions across 16 topics, drawn from the SCCM review course, all lecture slides and Comprehensive Critical Care Ultrasound 2e.</p>
   <div class="actions"><button class="btn" id="reset">Reset progress</button><span class="note" id="resetNote" hidden>Tap again within 4 s to erase all progress.</span></div></div>`;
   {const m='<div class="card" style="margin-top:14px"><h2>Topics';const k=h.indexOf(m);h=h.slice(k).replace('margin-top:14px','margin-bottom:14px')+h.slice(0,k).replace('<div class="card">','<div class="card"><h2 style="font-size:.9rem;color:var(--fg)">Session settings</h2>');}
+  const rs=loadSess();
+  if(rs){const na=Object.keys(rs.ans).length;h=`<div class="card" style="margin-bottom:14px;border-color:var(--accent)"><h2 style="color:var(--accent)">Unfinished session</h2><p style="margin:0 0 10px">${rs.mode==='exam'?'Timed exam':'Tutor'} · at Q${rs.idx+1} of ${rs.list.length} · ${na} answered${rs.mode==='exam'?' · '+fmt((rs.end-Date.now())/1000)+' left':''}</p><div class="actions"><button class="btn pri" id="resume">Resume</button><button class="btn" id="discard">Discard</button></div></div>`+h}
   $('app').innerHTML=h;
+  if(rs){$('resume').onclick=()=>resume(rs);$('discard').onclick=()=>{if(rs.mode==='exam'&&Object.keys(rs.ans).length&&!confirm('Discard this exam? Unsubmitted answers will not be scored.'))return;clearSess();home()}}
   $('app').querySelectorAll('.pill').forEach(b=>b.onclick=()=>{let v=b.dataset.v;if(b.dataset.k==='count'&&v!=='all')v=+v;cfg[b.dataset.k]=v;saveCfg();home()});
   $('fStatus').onchange=e=>{cfg.status=e.target.value;saveCfg();home()};
   $('app').querySelectorAll('input[data-t]').forEach(c=>c.onchange=()=>{c.checked?cfg.topics.add(c.dataset.t):cfg.topics.delete(c.dataset.t);saveCfg();home()});
@@ -268,7 +286,7 @@ function start(list){
   clearInterval(timerId);if(sess.mode==='exam')timerId=setInterval(tick,1000);
   renderQ();window.scrollTo(0,0);
 }
-function tick(){if(!sess||sess.done||sess.mode!=='exam')return;const left=(sess.end-Date.now())/1000;const t=$('timer');if(t)t.textContent=fmt(left);if(left<=0)finish()}
+function tick(){if(!sess||sess.done||sess.mode!=='exam')return;const left=(sess.end-Date.now())/1000;const t=$('timer');if(t)t.textContent=fmt(left);if(left<=0)finish();else if(Date.now()-lastSave>4000)saveSess()}
 function record(x,a){const c=a===x.ans;S.hist[x.id]={a,c,t:Date.now()};if(c){S.streak++;S.best=Math.max(S.best,S.streak)}else S.streak=0;save();stats()}
 function choose(a){
   const x=sess.list[sess.idx];
@@ -301,12 +319,12 @@ function renderQ(){
   $('flag').onclick=()=>{S.flags[x.id]?delete S.flags[x.id]:S.flags[x.id]=1;save();renderQ()};
   if($('end'))$('end').onclick=finish;
   if($('toRes'))$('toRes').onclick=renderRes;
-  tick();
+  saveSess();tick();
 }
 function finish(){
   if(!sess)return;clearInterval(timerId);
   if(sess.mode==='exam'&&!sess.done)sess.list.forEach(x=>{if(sess.ans[x.id]!==undefined)record(x,sess.ans[x.id])});
-  sess.done=true;renderRes();
+  sess.done=true;clearSess();renderRes();
 }
 function renderRes(){
   const l=sess.list,ans=l.filter(x=>sess.ans[x.id]!==undefined),ok=ans.filter(x=>sess.ans[x.id]===x.ans);
@@ -324,7 +342,10 @@ function renderRes(){
 function applyTheme(t){if(t)document.documentElement.setAttribute('data-theme',t);else document.documentElement.removeAttribute('data-theme')}
 let th=null;try{th=localStorage.getItem('cce_theme')}catch(e){}applyTheme(th);
 $('theme').onclick=()=>{const cur=document.documentElement.getAttribute('data-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');const nx=cur==='dark'?'light':'dark';applyTheme(nx);try{localStorage.setItem('cce_theme',nx)}catch(e){}};
-$('home').onclick=()=>{if(sess&&!sess.done&&Object.keys(sess.ans).length&&!confirm('Leave this session? Answers already recorded are kept.'))return;home()};
+$('home').onclick=()=>{saveSess();home()};
+/* exam timer pauses while the app is closed/backgrounded: save remaining time on hide, restart clock on show */
+document.addEventListener('visibilitychange',()=>{if(!sess||sess.done)return;if(document.hidden)saveSess();else if(sess.mode==='exam'){const s=loadSess();if(s)sess.end=s.end;tick()}});
+window.addEventListener('pagehide',saveSess);
 $('lb').onclick=e=>{if(e.target.id==='lbVid')return;$('lb').hidden=true;$('lbVid').pause()};
 document.addEventListener('keydown',e=>{
   if(!$('lb').hidden){if(e.key==='Escape')$('lb').hidden=true;return}
@@ -339,7 +360,7 @@ document.addEventListener('keydown',e=>{
 (function(){const t=`<span><b>ICU O.Dakka</b><i class="tkx"> · CCEeXAM Simulator</i> · Osama Hosni Abdelhady Dakka<i class="tkx"> · Critical Care Medicine · ${Q.length} Questions</i></span>`;$('tk').innerHTML=t})();
 /* PWA */
 if('serviceWorker' in navigator&&location.protocol==='https:'&&!/claude/.test(location.hostname)){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{})})}
-home();
+{const rs=loadSess();stats();if(rs)resume(rs);else home()}
 </script>
 </body>
 </html>
